@@ -1,0 +1,33 @@
+# Kontrol versi
+.env
+!.env.example
+
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+artifacts/
+
+# Node
+node_modules/
+dist/
+.vite/
+
+# Berkas uji & bukti besar
+tests/bukti/**/*.zip
+tests/bukti/**/*.log.tmp
+
+# Sistem
+Thumbs.db
+.DS_Store
+*.swp
+
+# Script dengan token (jangan commit)
+push-to-github.ps1
+
+# IDE
+.idea/
+.vscode/*
+!.vscode/extensions.json

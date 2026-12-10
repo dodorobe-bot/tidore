@@ -1,0 +1,240 @@
+# TIDORE HUB — Lingkungan STAGING (desain F1, berbasis docker-compose.yml dev + komposisi ini)
+# Penggunaan: docker compose -f infra/compose/docker-compose.staging.yml --env-file infra/env/staging.env up -d
+
+name: tidorehub-staging
+
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    container_name: tidorehub-staging-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tidorehub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tidorehub_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-tidorehub}
+      TZ: Asia/Jayapura
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - staging_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tidorehub} -d ${POSTGRES_DB:-tidorehub}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    container_name: tidorehub-staging-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-redis_dev_password}
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - staging_redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:-redis_dev_password} ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  rabbitmq:
+    # Mirror quay.io/rabbitmq/rabbitmq:4-management gagal (401 Unauthorized). Image asli rabbitmq:4-management tersedia lokal — dipertahankan.
+    image: rabbitmq:4-management
+    container_name: tidorehub-staging-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-tidorehub}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-tidorehub_dev_password}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - staging_rabbitmqdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+
+  pgbouncer:
+    # PULL GAGAL: ghcr.io/edoburu/pgbouncer:latest (denied), bitnami/pgbouncer:latest (timeout). Image asli ediba/pgbouncer:latest tidak ada di registry. Service tidak dapat dijalankan.
+    image: ediba/pgbouncer:latest
+    container_name: tidorehub-staging-pgbouncer
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: ${POSTGRES_USER:-tidorehub}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-tidorehub_dev_password}
+      DB_NAME: ${POSTGRES_DB:-tidorehub}
+    ports:
+      - "6432:6432"
+    volumes:
+      - ../pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  minio:
+    image: bitnamilegacy/minio:latest
+    container_name: tidorehub-staging-minio
+    command: server /bitnami/minio/data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-tidorehub}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-tidorehub_dev_password}
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - staging_miniodata:/bitnami/minio/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  otel-collector:
+    # Mirror quay.io/open-telemetry/opentelemetry-collector-contrib:latest timeout. Image asli otel/opentelemetry-collector-contrib:latest tersedia lokal — dipertahankan.
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: tidorehub-staging-otel
+    command: ["--config=/etc/otel/otel-collector.yaml"]
+    volumes:
+      - ../otel/otel-collector.yaml:/etc/otel/otel-collector.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "9469:9469"
+    networks:
+      - internal
+
+  prometheus:
+    # Mirror berhasil: quay.io/prometheus/prometheus:latest
+    image: quay.io/prometheus/prometheus:latest
+    container_name: tidorehub-staging-prometheus
+    volumes:
+      - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - staging_promdata:/prometheus
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    networks:
+      - internal
+
+  grafana:
+    # Mirror quay.io/grafana/grafana:latest timeout. Image asli grafana/grafana:latest tersedia lokal — dipertahankan.
+    image: grafana/grafana:latest
+    container_name: tidorehub-staging-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - staging_grafanadata:/var/lib/grafana
+    networks:
+      - internal
+
+  loki:
+    # Mirror quay.io/grafana/loki:latest timeout. Image asli grafana/loki:latest tersedia lokal — dipertahankan.
+    image: grafana/loki:latest
+    container_name: tidorehub-staging-loki
+    volumes:
+      - staging_lokidata:/loki
+      - ../loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
+    command: ["-config.file=/etc/loki/loki-config.yaml"]
+    networks:
+      - internal
+
+  alloy:
+    # Mirror quay.io/grafana/alloy:latest timeout. Image asli grafana/alloy:latest tersedia lokal — dipertahankan.
+    image: grafana/alloy:latest
+    container_name: tidorehub-staging-alloy
+    volumes:
+      - /var/log/nginx:/var/log/nginx:ro
+      - /var/log/tidorehub:/var/log/tidorehub:ro
+      - /var/lib/journal:/var/lib/journal:ro
+    command: ["run", "--config=/etc/alloy/config.alloy"]
+    networks:
+      - internal
+
+  alertmanager:
+    # Mirror berhasil: quay.io/prometheus/alertmanager:latest
+    image: quay.io/prometheus/alertmanager:latest
+    container_name: tidorehub-staging-alertmanager
+    volumes:
+      - ../alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - staging_alertmanagerdata:/alertmanager
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    ports:
+      - "${ALERTMANAGER_PORT:-9093}:9093"
+    networks:
+      - internal
+
+  nginx:
+    # Mirror quay.io/nginx/nginx:1.27-alpine timeout. Image asli nginx:1.27-alpine tersedia lokal — dipertahankan.
+    image: nginx:1.27-alpine
+    container_name: tidorehub-staging-nginx
+    command: ["nginx", "-g", "daemon off;"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ../nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../nginx/html:/var/www/tidorehub
+      - ../nginx/tls:/etc/nginx/tls:ro
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t"]
+
+  api:
+    image: ghcr.io/tidorehub/api:staging
+    container_name: tidorehub-staging-api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Staging
+      ASPNETCORE_URLS: http://0.0.0.0:8080
+      ConnectionStrings__Postgres: "Host=db;Port=5432;Database=${POSTGRES_DB:-tidorehub};Username=${POSTGRES_USER:-tidorehub};Password=${POSTGRES_PASSWORD:-tidorehub_dev_password}"
+      Redis__Connection: "redis:6379"
+      Storage__Endpoint: "http://minio:9000"
+      Storage__Bucket: ${MINIO_BUCKET:-tidorehub}
+      Jwt__Issuer: tidorehub
+      Jwt__Audience: tidorehub-api
+    ports:
+      - "8080:8080"
+    depends_on:
+      - db
+      - redis
+      - minio
+
+  worker:
+    image: ghcr.io/tidorehub/worker:staging
+    container_name: tidorehub-staging-worker
+    environment:
+      ASPNETCORE_ENVIRONMENT: Staging
+      ConnectionStrings__Postgres: "Host=db;Port=5432;Database=${POSTGRES_DB:-tidorehub};Username=${POSTGRES_USER:-tidorehub};Password=${POSTGRES_PASSWORD:-tidorehub_dev_password}"
+      Redis__Connection: "redis:6379"
+
+networks:
+  internal:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.20.0.0/24
+
+volumes:
+  staging_pgdata:
+  staging_redisdata:
+  staging_rabbitmqdata:
+  staging_miniodata:
+  staging_promdata:
+  staging_grafanadata:
+  staging_lokidata:
+  staging_alertmanagerdata:

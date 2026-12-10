@@ -1,0 +1,4 @@
+fatal: not a git repository: 'd:\Tidore HUB\.git'
+ADD_EXIT:128 
+fatal: not a git repository: 'd:\Tidore HUB\.git'
+COMMIT_EXIT:128 

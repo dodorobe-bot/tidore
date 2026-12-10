@@ -1,0 +1,40 @@
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: INFO
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+    tsdb:
+      path: /loki
+      retention_period: 168h
+  replication_factor: 1
+
+schema_config:
+  configs:
+    - from: 0
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+      lifespan: 168h
+
+storage:
+  type: local
+  local:
+    path: /loki/chunks
+
+compactor:
+  active_index_directory: /loki/chunks
+  retention_delete:
+    days: 7
+  delete_request_store: filesystem
